@@ -16,7 +16,7 @@
       <form action="index.php?act=login" method="post" class="space-y-4">
         <div>
           <label class="block text-xs font-semibold uppercase tracking-wider mb-1">Email</label>
-          <input type="email" name="email" required placeholder="admin@songam.vn"
+          <input type="email" name="email" value="<?= e($loginEmail ?? '') ?>" required
             class="w-full rounded-lg border-light-outline-variant bg-light-surface-container-low text-sm focus:border-light-primary focus:ring-0">
         </div>
         <div>

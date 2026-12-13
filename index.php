@@ -31,6 +31,7 @@ match ($act) {
     'logout' => $controller->Logout(),
     'admin' => $controller->Admin(),
     'admin-save' => $controller->AdminSave(),
+    'admin-import' => $controller->AdminImport(),
     'admin-soft-delete' => $controller->AdminSoftDelete(),
     'admin-restore' => $controller->AdminRestore(),
     default => $controller->Home(),

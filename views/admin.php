@@ -1,4 +1,7 @@
-<?php require __DIR__ . '/layout_header.php'; ?>
+<?php
+$tabs = ['songs' => 'Bài hát', 'artists' => 'Ca sĩ', 'genres' => 'Thể loại', 'albums' => 'Album', 'reviews' => 'Đánh giá'];
+require __DIR__ . '/admin_layout_header.php';
+?>
 
 <section class="space-y-6">
   <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -11,10 +14,39 @@
         Đang hoạt động
       </a>
       <a href="index.php?act=admin&tab=<?= e($tab) ?>&trash=1" class="px-3.5 py-2 rounded-lg text-xs font-semibold <?= $trash ? 'bg-light-secondary text-white' : 'border border-light-outline-variant bg-light-surface-container-lowest' ?>">
-        Thùng rác (Đã xóa mềm)
+        Thùng rác
       </a>
     </div>
   </div>
+
+  <div class="rounded-xl border border-light-outline-variant bg-light-surface-container-lowest px-4 py-3 text-sm text-light-on-surface-variant">
+    Xóa mềm có thể khôi phục. Hãy chuyển bài hát vào thùng rác trước khi xóa album hoặc thể loại; nghệ sĩ chỉ xóa được sau khi các bài hát và album liên quan đã vào thùng rác. Vote và đánh giá của bài hát được giữ lại.
+  </div>
+
+  <?php if (!$trash): ?>
+    <form action="index.php?act=admin-import" method="post" class="bg-light-surface-container-lowest rounded-2xl border border-light-outline-variant p-5 space-y-3">
+      <input type="hidden" name="csrf_token" value="<?= e($importToken) ?>">
+      <div>
+        <h2 class="font-display text-lg font-bold">Nhập dữ liệu mẫu từ Deezer</h2>
+        <p class="text-xs text-light-on-surface-variant mt-1">Tối đa 10 bài hát mỗi lượt; ảnh bìa và ảnh nghệ sĩ được lưu bằng URL, không tải tệp về máy.</p>
+      </div>
+      <div class="grid grid-cols-1 md:grid-cols-[1fr_auto_auto_auto] gap-3">
+        <input type="search" name="query" required maxlength="100" placeholder="Từ khóa, ví dụ: Son Tung"
+          class="w-full rounded-lg border-light-outline-variant bg-light-surface-container-low text-sm">
+        <select name="genre_id" required class="rounded-lg border-light-outline-variant bg-light-surface-container-low text-sm">
+          <option value="">-- Chọn thể loại --</option>
+          <?php foreach ($genres as $genre): ?>
+            <option value="<?= (int)$genre['id'] ?>"><?= e($genre['name']) ?></option>
+          <?php endforeach; ?>
+        </select>
+        <input type="number" name="max_results" min="1" max="10" value="10" required aria-label="Số bài hát tối đa"
+          class="w-24 rounded-lg border-light-outline-variant bg-light-surface-container-low text-sm">
+        <button type="submit" class="px-4 py-2 rounded-lg bg-light-primary text-white text-sm font-semibold hover:bg-light-primary-container transition">
+          Tìm và nhập
+        </button>
+      </div>
+    </form>
+  <?php endif; ?>
 
   <!-- KPI -->
   <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -34,19 +66,6 @@
       <div class="text-xs text-light-on-surface-variant font-semibold">Đánh giá</div>
       <div class="font-mono-num text-2xl font-bold text-light-secondary mt-1"><?= (int)$counts['reviews'] ?></div>
     </div>
-  </div>
-
-  <!-- Tabs -->
-  <div class="flex flex-wrap gap-2 border-b border-light-outline-variant pb-3">
-    <?php
-    $tabs = ['songs' => 'Bài hát', 'artists' => 'Ca sĩ', 'genres' => 'Thể loại', 'albums' => 'Album', 'reviews' => 'Đánh giá'];
-    foreach ($tabs as $tKey => $tLabel):
-    ?>
-      <a href="index.php?act=admin&tab=<?= $tKey ?><?= $trash ? '&trash=1' : '' ?>"
-         class="px-4 py-2 rounded-lg text-sm font-semibold transition <?= $tab === $tKey ? 'bg-light-primary text-white' : 'bg-light-surface-container-lowest border border-light-outline-variant hover:bg-light-surface-container' ?>">
-        <?= $tLabel ?>
-      </a>
-    <?php endforeach; ?>
   </div>
 
   <!-- Form Thêm / Sửa (chỉ hiện khi không ở Thùng rác và không phải tab reviews) -->
@@ -277,4 +296,4 @@
   </div>
 </section>
 
-<?php require __DIR__ . '/layout_footer.php'; ?>
+<?php require __DIR__ . '/admin_layout_footer.php'; ?>

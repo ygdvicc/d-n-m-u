@@ -169,6 +169,36 @@ class ProductModel
         return (bool)$stmt->fetchColumn();
     }
 
+    public function getVotedSongIdsToday(array $songIds, int $userId): array
+    {
+        $songIds = array_values(array_unique(array_filter(
+            array_map('intval', $songIds),
+            static fn(int $songId): bool => $songId > 0
+        )));
+        if ($userId <= 0 || empty($songIds)) {
+            return [];
+        }
+
+        $placeholders = [];
+        $params = [':user_id' => $userId];
+        foreach ($songIds as $index => $songId) {
+            $placeholder = ':song_id_' . $index;
+            $placeholders[] = $placeholder;
+            $params[$placeholder] = $songId;
+        }
+
+        $stmt = $this->conn->prepare("
+            SELECT song_id
+            FROM votes
+            WHERE user_id = :user_id
+              AND vote_date = CURDATE()
+              AND deleted_at IS NULL
+              AND song_id IN (" . implode(', ', $placeholders) . ")
+        ");
+        $stmt->execute($params);
+        return array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN));
+    }
+
     public function toggleVoteToday(int $songId, int $userId): string
     {
         $stmt = $this->conn->prepare("
@@ -458,22 +488,222 @@ class ProductModel
         $stmt->execute([':title' => $title, ':artist_id' => $artistId, ':release_date' => $releaseDate, ':status' => $status]);
     }
 
-    // XÓA MỀM BẮT BUỘC — Không có bất kỳ DELETE FROM nào trong hệ thống
-    public function softDelete(string $table, int $id): bool
+    public function importDeezerTracks(array $tracks, int $genreId): array
     {
-        if (!$this->isValidAdminTable($table)) {
-            return false;
+        $genreStmt = $this->conn->prepare("SELECT id FROM genres WHERE id = :id AND deleted_at IS NULL AND status = 1 LIMIT 1");
+        $genreStmt->execute([':id' => $genreId]);
+        if (!$genreStmt->fetchColumn()) {
+            throw new InvalidArgumentException('The selected genre is not available.');
         }
-        $stmt = $this->conn->prepare("UPDATE {$table} SET deleted_at = NOW(), status = 0 WHERE id = :id");
-        return $stmt->execute([':id' => $id]);
+
+        $result = [
+            'songs_added' => 0,
+            'songs_skipped' => 0,
+            'artists_added' => 0,
+            'albums_added' => 0,
+        ];
+        $this->conn->beginTransaction();
+
+        try {
+            foreach ($tracks as $track) {
+                $title = trim((string)($track['title'] ?? ''));
+                $artistName = trim((string)($track['artist_name'] ?? ''));
+                $artistAvatar = trim((string)($track['artist_avatar'] ?? ''));
+                $albumTitle = trim((string)($track['album_title'] ?? ''));
+                $coverImage = trim((string)($track['cover_image'] ?? ''));
+                $releaseDate = $track['release_date'] ?? null;
+
+                if ($title === '' || $artistName === '' || $albumTitle === '' || $artistAvatar === '' || $coverImage === '') {
+                    throw new InvalidArgumentException('Imported track data is incomplete.');
+                }
+
+                $artistStmt = $this->conn->prepare("
+                    SELECT id, avatar FROM artists
+                    WHERE name = :name AND deleted_at IS NULL AND status = 1
+                    ORDER BY id ASC LIMIT 1
+                ");
+                $artistStmt->execute([':name' => $artistName]);
+                $artist = $artistStmt->fetch();
+                if ($artist) {
+                    $artistId = (int)$artist['id'];
+                    if (empty($artist['avatar'])) {
+                        $updateArtist = $this->conn->prepare("UPDATE artists SET avatar = :avatar WHERE id = :id");
+                        $updateArtist->execute([':avatar' => $artistAvatar, ':id' => $artistId]);
+                    }
+                } else {
+                    $insertArtist = $this->conn->prepare("
+                        INSERT INTO artists (name, avatar, bio, birth_date, extra_info, status)
+                        VALUES (:name, :avatar, NULL, NULL, NULL, 1)
+                    ");
+                    $insertArtist->execute([':name' => $artistName, ':avatar' => $artistAvatar]);
+                    $artistId = (int)$this->conn->lastInsertId();
+                    $result['artists_added']++;
+                }
+
+                $songStmt = $this->conn->prepare("
+                    SELECT id, cover_image, deleted_at FROM songs
+                    WHERE title = :title AND artist_id = :artist_id
+                    ORDER BY id ASC LIMIT 1
+                ");
+                $songStmt->execute([
+                    ':title' => $title,
+                    ':artist_id' => $artistId,
+                ]);
+                $song = $songStmt->fetch();
+                if ($song) {
+                    if ($song['deleted_at'] === null && empty($song['cover_image'])) {
+                        $updateSong = $this->conn->prepare("UPDATE songs SET cover_image = :cover WHERE id = :id");
+                        $updateSong->execute([':cover' => $coverImage, ':id' => $song['id']]);
+                    }
+                    $result['songs_skipped']++;
+                    continue;
+                }
+
+                $albumStmt = $this->conn->prepare("
+                    SELECT id, cover_image FROM albums
+                    WHERE title = :title AND artist_id = :artist_id AND deleted_at IS NULL AND status = 1
+                    ORDER BY id ASC LIMIT 1
+                ");
+                $albumStmt->execute([':title' => $albumTitle, ':artist_id' => $artistId]);
+                $album = $albumStmt->fetch();
+                if ($album) {
+                    $albumId = (int)$album['id'];
+                    if (empty($album['cover_image'])) {
+                        $updateAlbum = $this->conn->prepare("UPDATE albums SET cover_image = :cover WHERE id = :id");
+                        $updateAlbum->execute([':cover' => $coverImage, ':id' => $albumId]);
+                    }
+                } else {
+                    $insertAlbum = $this->conn->prepare("
+                        INSERT INTO albums (title, artist_id, cover_image, release_date, status)
+                        VALUES (:title, :artist_id, :cover, :release_date, 1)
+                    ");
+                    $insertAlbum->execute([
+                        ':title' => $albumTitle,
+                        ':artist_id' => $artistId,
+                        ':cover' => $coverImage,
+                        ':release_date' => $releaseDate,
+                    ]);
+                    $albumId = (int)$this->conn->lastInsertId();
+                    $result['albums_added']++;
+                }
+
+                $insertSong = $this->conn->prepare("
+                    INSERT INTO songs (title, artist_id, genre_id, album_id, cover_image, release_date, lyrics, description, status)
+                    VALUES (:title, :artist_id, :genre_id, :album_id, :cover, :release_date, NULL, NULL, 1)
+                ");
+                $insertSong->execute([
+                    ':title' => $title,
+                    ':artist_id' => $artistId,
+                    ':genre_id' => $genreId,
+                    ':album_id' => $albumId,
+                    ':cover' => $coverImage,
+                    ':release_date' => $releaseDate,
+                ]);
+                $result['songs_added']++;
+            }
+
+            $this->conn->commit();
+            return $result;
+        } catch (Throwable $e) {
+            if ($this->conn->inTransaction()) {
+                $this->conn->rollBack();
+            }
+            throw $e;
+        }
     }
 
-    public function restore(string $table, int $id): bool
+    // XÓA MỀM BẮT BUỘC — Không có bất kỳ DELETE FROM nào trong hệ thống
+    private function hasActiveRecord(string $table, int $id): bool
     {
-        if (!$this->isValidAdminTable($table)) {
+        if (!in_array($table, ['songs', 'albums', 'artists', 'genres'], true)) {
             return false;
         }
-        $stmt = $this->conn->prepare("UPDATE {$table} SET deleted_at = NULL, status = 1 WHERE id = :id");
-        return $stmt->execute([':id' => $id]);
+        $stmt = $this->conn->prepare("SELECT COUNT(*) FROM {$table} WHERE id = :id AND deleted_at IS NULL");
+        $stmt->execute([':id' => $id]);
+        return (int)$stmt->fetchColumn() > 0;
+    }
+
+    public function softDelete(string $table, int $id): array
+    {
+        if (!$this->isValidAdminTable($table) || $id <= 0) {
+            return ['success' => false, 'message' => 'Loại dữ liệu hoặc ID không hợp lệ.'];
+        }
+
+        $record = $this->getAdminRecord($table, $id);
+        if (!$record || $record['deleted_at'] !== null) {
+            return ['success' => false, 'message' => 'Bản ghi không tồn tại hoặc đã nằm trong thùng rác.'];
+        }
+
+        if ($table === 'albums') {
+            $stmt = $this->conn->prepare("SELECT COUNT(*) FROM songs WHERE album_id = :id AND deleted_at IS NULL");
+            $stmt->execute([':id' => $id]);
+            if ((int)$stmt->fetchColumn() > 0) {
+                return ['success' => false, 'message' => 'Hãy chuyển các bài hát thuộc album vào thùng rác trước.'];
+            }
+        } elseif ($table === 'genres') {
+            $stmt = $this->conn->prepare("SELECT COUNT(*) FROM songs WHERE genre_id = :id AND deleted_at IS NULL");
+            $stmt->execute([':id' => $id]);
+            if ((int)$stmt->fetchColumn() > 0) {
+                return ['success' => false, 'message' => 'Hãy chuyển các bài hát thuộc thể loại vào thùng rác trước.'];
+            }
+        } elseif ($table === 'artists') {
+            $songStmt = $this->conn->prepare("SELECT COUNT(*) FROM songs WHERE artist_id = :id AND deleted_at IS NULL");
+            $songStmt->execute([':id' => $id]);
+            $albumStmt = $this->conn->prepare("SELECT COUNT(*) FROM albums WHERE artist_id = :id AND deleted_at IS NULL");
+            $albumStmt->execute([':id' => $id]);
+            if ((int)$songStmt->fetchColumn() > 0 || (int)$albumStmt->fetchColumn() > 0) {
+                return ['success' => false, 'message' => 'Hãy chuyển các bài hát và album của nghệ sĩ vào thùng rác trước.'];
+            }
+        }
+
+        $stmt = $this->conn->prepare("UPDATE {$table} SET deleted_at = NOW(), status = 0 WHERE id = :id AND deleted_at IS NULL");
+        $stmt->execute([':id' => $id]);
+        if ($stmt->rowCount() !== 1) {
+            return ['success' => false, 'message' => 'Không thể chuyển bản ghi vào thùng rác.'];
+        }
+        return ['success' => true, 'message' => 'Đã chuyển bản ghi vào thùng rác.'];
+    }
+
+    public function restore(string $table, int $id): array
+    {
+        if (!$this->isValidAdminTable($table) || $id <= 0) {
+            return ['success' => false, 'message' => 'Loại dữ liệu hoặc ID không hợp lệ.'];
+        }
+
+        $record = $this->getAdminRecord($table, $id);
+        if (!$record || $record['deleted_at'] === null) {
+            return ['success' => false, 'message' => 'Bản ghi không tồn tại trong thùng rác.'];
+        }
+
+        $missingParents = [];
+        if ($table === 'songs') {
+            if (!$this->hasActiveRecord('artists', (int)$record['artist_id'])) {
+                $missingParents[] = 'ca sĩ';
+            }
+            if (!$this->hasActiveRecord('genres', (int)$record['genre_id'])) {
+                $missingParents[] = 'thể loại';
+            }
+            if ($record['album_id'] !== null && !$this->hasActiveRecord('albums', (int)$record['album_id'])) {
+                $missingParents[] = 'album';
+            }
+        } elseif ($table === 'albums' && !$this->hasActiveRecord('artists', (int)$record['artist_id'])) {
+            $missingParents[] = 'nghệ sĩ';
+        } elseif ($table === 'reviews' && !$this->hasActiveRecord('songs', (int)$record['song_id'])) {
+            $missingParents[] = 'bài hát';
+        }
+
+        if ($missingParents !== []) {
+            return [
+                'success' => false,
+                'message' => 'Hãy khôi phục ' . implode(', ', $missingParents) . ' trước.',
+            ];
+        }
+
+        $stmt = $this->conn->prepare("UPDATE {$table} SET deleted_at = NULL, status = 1 WHERE id = :id AND deleted_at IS NOT NULL");
+        $stmt->execute([':id' => $id]);
+        if ($stmt->rowCount() !== 1) {
+            return ['success' => false, 'message' => 'Không thể khôi phục bản ghi.'];
+        }
+        return ['success' => true, 'message' => 'Đã khôi phục bản ghi thành công.'];
     }
 }

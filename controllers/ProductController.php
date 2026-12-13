@@ -29,7 +29,22 @@ class ProductController
         $genreId = max(0, (int)($_GET['genre_id'] ?? 0));
         $keyword = trim($_GET['q'] ?? '');
 
-        $charts = $this->modelProduct->getCharts($period, $genreId, $keyword, 50, 0);
+        $perPage = 20;
+        $total = $this->modelProduct->countSearchSongs($genreId, $keyword);
+        $totalPages = max(1, (int)ceil($total / $perPage));
+        $page = min(max(1, (int)($_GET['page'] ?? 1)), $totalPages);
+        $offset = ($page - 1) * $perPage;
+        $charts = $this->modelProduct->getCharts($period, $genreId, $keyword, $perPage, $offset);
+        $votedSongIds = [];
+        if (isLoggedIn()) {
+            $votedSongIds = array_fill_keys(
+                $this->modelProduct->getVotedSongIdsToday(
+                    array_column($charts, 'id'),
+                    (int)currentUser()['id']
+                ),
+                true
+            );
+        }
         $genres = $this->modelProduct->getActiveGenres();
         require_once './views/charts.php';
     }
@@ -154,13 +169,16 @@ class ProductController
         }
         $pageTitle = 'Đăng nhập — Sóng Âm';
         $authMode = 'login';
+        $loginEmail = $_SESSION['login_prefill_email'] ?? '';
 
         if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $email = trim($_POST['email'] ?? '');
             $password = $_POST['password'] ?? '';
+            $loginEmail = $email;
             $user = $this->modelProduct->findUserByEmail($email);
 
             if ($user && password_verify($password, $user['password_hash'])) {
+                unset($_SESSION['login_prefill_email']);
                 $_SESSION['user'] = [
                     'id'       => (int)$user['id'],
                     'username' => $user['username'],
@@ -170,6 +188,7 @@ class ProductController
                 setFlash('success', 'Đăng nhập thành công. Xin chào ' . $user['username'] . '!');
                 redirect($user['role'] === 'admin' ? 'admin' : '/');
             }
+            $_SESSION['login_prefill_email'] = $email;
             setFlash('error', 'Email hoặc mật khẩu không chính xác.');
         }
 
@@ -197,15 +216,10 @@ class ProductController
             } elseif ($this->modelProduct->findUserByEmail($email)) {
                 setFlash('error', 'Email này đã được đăng ký.');
             } else {
-                $id = $this->modelProduct->createUser($username, $email, $password);
-                $_SESSION['user'] = [
-                    'id'       => $id,
-                    'username' => $username,
-                    'email'    => $email,
-                    'role'     => 'user',
-                ];
-                setFlash('success', 'Đăng ký thành công!');
-                redirect('/');
+                $this->modelProduct->createUser($username, $email, $password);
+                $_SESSION['login_prefill_email'] = $email;
+                setFlash('success', 'Đăng ký thành công! Vui lòng đăng nhập bằng tài khoản vừa tạo.');
+                redirect('login');
             }
         }
 
@@ -244,8 +258,175 @@ class ProductController
         $artists = $this->modelProduct->getArtists();
         $genres = $this->modelProduct->getActiveGenres();
         $albums = $this->modelProduct->getActiveAlbums();
+        $_SESSION['admin_import_token'] ??= bin2hex(random_bytes(32));
+        $importToken = $_SESSION['admin_import_token'];
 
         require_once './views/admin.php';
+    }
+
+    private function isDeezerImageUrl(?string $url): bool
+    {
+        if ($url === null || filter_var($url, FILTER_VALIDATE_URL) === false) {
+            return false;
+        }
+
+        $parts = parse_url($url);
+        return is_array($parts)
+            && ($parts['scheme'] ?? '') === 'https'
+            && in_array($parts['host'] ?? '', [
+                'cdn-images.dzcdn.net',
+                'cdns-images.dzcdn.net',
+                'e-cdns-images.dzcdn.net',
+            ], true);
+    }
+
+    public function AdminImport(): void
+    {
+        $this->requireAdmin();
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+            redirect('admin');
+        }
+
+        $token = (string)($_POST['csrf_token'] ?? '');
+        if (empty($_SESSION['admin_import_token']) || !hash_equals($_SESSION['admin_import_token'], $token)) {
+            setFlash('error', 'Phiên nhập dữ liệu không hợp lệ. Vui lòng tải lại trang.');
+            redirect('admin');
+        }
+        unset($_SESSION['admin_import_token']);
+
+        $query = trim($_POST['query'] ?? '');
+        $genreId = (int)($_POST['genre_id'] ?? 0);
+        $maxResults = (int)($_POST['max_results'] ?? 10);
+        $activeGenreIds = array_map(
+            static fn(array $genre): int => (int)$genre['id'],
+            $this->modelProduct->getActiveGenres()
+        );
+        if (
+            $query === ''
+            || mb_strlen($query) > 100
+            || $maxResults < 1
+            || $maxResults > 10
+            || !in_array($genreId, $activeGenreIds, true)
+        ) {
+            setFlash('error', 'Từ khóa, số lượng hoặc thể loại không hợp lệ.');
+            redirect('admin');
+        }
+
+        $url = 'https://api.deezer.com/search/track?' . http_build_query([
+            'q' => $query,
+            'limit' => 20,
+        ]);
+        $context = stream_context_create([
+            'http' => [
+                'method' => 'GET',
+                'timeout' => 15,
+                'follow_location' => 0,
+                'max_redirects' => 0,
+                'ignore_errors' => true,
+                'header' => "Accept: application/json\r\nUser-Agent: SongAm/1.0\r\n",
+            ],
+        ]);
+
+        $http_response_header = [];
+        set_error_handler(static function (int $severity, string $message, string $file, int $line): bool {
+            if (!(error_reporting() & $severity)) {
+                return false;
+            }
+            throw new ErrorException($message, 0, $severity, $file, $line);
+        });
+        try {
+            $apiResponse = file_get_contents($url, false, $context);
+        } catch (ErrorException $e) {
+            error_log('Deezer import request failed: ' . $e->getMessage());
+            setFlash('error', 'Không thể kết nối dịch vụ dữ liệu âm nhạc. Vui lòng thử lại sau.');
+            redirect('admin');
+        } finally {
+            restore_error_handler();
+        }
+
+        if (!is_string($apiResponse) || !preg_match('/\s200\s/', $http_response_header[0] ?? '')) {
+            error_log('Deezer import returned an unsuccessful HTTP response.');
+            setFlash('error', 'Dịch vụ dữ liệu âm nhạc không trả về kết quả hợp lệ.');
+            redirect('admin');
+        }
+
+        try {
+            $payload = json_decode($apiResponse, true, 512, JSON_THROW_ON_ERROR);
+        } catch (JsonException $e) {
+            error_log('Deezer import returned invalid JSON: ' . $e->getMessage());
+            setFlash('error', 'Không đọc được dữ liệu từ dịch vụ âm nhạc.');
+            redirect('admin');
+        }
+        if (!is_array($payload) || !empty($payload['error']) || !is_array($payload['data'] ?? null)) {
+            setFlash('error', 'Dịch vụ âm nhạc không có kết quả phù hợp với từ khóa.');
+            redirect('admin');
+        }
+
+        $tracks = [];
+        foreach ($payload['data'] as $track) {
+            if (!is_array($track)) {
+                continue;
+            }
+            $artist = is_array($track['artist'] ?? null) ? $track['artist'] : [];
+            $album = is_array($track['album'] ?? null) ? $track['album'] : [];
+            $title = trim(is_string($track['title'] ?? null) ? $track['title'] : '');
+            $artistName = trim(is_string($artist['name'] ?? null) ? $artist['name'] : '');
+            $albumTitle = trim(is_string($album['title'] ?? null) ? $album['title'] : '');
+            $artistAvatar = $artist['picture_big'] ?? $artist['picture_medium'] ?? null;
+            $coverImage = $album['cover_big'] ?? $album['cover_medium'] ?? null;
+
+            if (
+                $title === ''
+                || $artistName === ''
+                || $albumTitle === ''
+                || !$this->isDeezerImageUrl(is_string($artistAvatar) ? $artistAvatar : null)
+                || !$this->isDeezerImageUrl(is_string($coverImage) ? $coverImage : null)
+            ) {
+                continue;
+            }
+
+            $releaseDate = $album['release_date'] ?? null;
+            if (
+                !is_string($releaseDate)
+                || !preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $releaseDate, $dateParts)
+                || !checkdate((int)$dateParts[2], (int)$dateParts[3], (int)$dateParts[1])
+            ) {
+                $releaseDate = null;
+            }
+
+            $tracks[] = [
+                'title' => $title,
+                'artist_name' => $artistName,
+                'artist_avatar' => $artistAvatar,
+                'album_title' => $albumTitle,
+                'cover_image' => $coverImage,
+                'release_date' => $releaseDate,
+            ];
+            if (count($tracks) >= $maxResults) {
+                break;
+            }
+        }
+
+        if ($tracks === []) {
+            setFlash('error', 'Không tìm thấy bài hát có đủ thông tin ảnh bìa và nghệ sĩ để nhập.');
+            redirect('admin');
+        }
+
+        try {
+            $result = $this->modelProduct->importDeezerTracks($tracks, $genreId);
+        } catch (PDOException $e) {
+            error_log('Deezer import database write failed: ' . $e->getMessage());
+            setFlash('error', 'Không thể lưu dữ liệu nhập vào cơ sở dữ liệu.');
+            redirect('admin');
+        }
+
+        setFlash(
+            'success',
+            'Đã thêm ' . $result['songs_added'] . ' bài hát, '
+            . $result['artists_added'] . ' nghệ sĩ và ' . $result['albums_added']
+            . ' album; bỏ qua ' . $result['songs_skipped'] . ' bài hát đã có.'
+        );
+        redirect('admin');
     }
 
     public function AdminSave(): void
@@ -343,12 +524,14 @@ class ProductController
         $this->requireAdmin();
         $tab = $_POST['tab'] ?? $_GET['tab'] ?? '';
         $id = (int)($_POST['id'] ?? $_GET['id'] ?? 0);
-        if ($id > 0 && $this->modelProduct->softDelete($tab, $id)) {
-            setFlash('success', 'Đã chuyển bản ghi vào thùng rác (xóa mềm).');
-        } else {
-            setFlash('error', 'Không thể xóa mềm bản ghi này.');
+        if (!$this->modelProduct->isValidAdminTable($tab)) {
+            setFlash('error', 'Loại dữ liệu không hợp lệ.');
+            redirect('admin');
         }
-        redirect('admin&tab=' . $tab);
+
+        $result = $this->modelProduct->softDelete($tab, $id);
+        setFlash($result['success'] ? 'success' : 'error', $result['message']);
+        redirect('admin&tab=' . $tab . ($result['success'] ? '&trash=1' : ''));
     }
 
     public function AdminRestore(): void
@@ -356,11 +539,13 @@ class ProductController
         $this->requireAdmin();
         $tab = $_POST['tab'] ?? $_GET['tab'] ?? '';
         $id = (int)($_POST['id'] ?? $_GET['id'] ?? 0);
-        if ($id > 0 && $this->modelProduct->restore($tab, $id)) {
-            setFlash('success', 'Đã khôi phục bản ghi thành công.');
-        } else {
-            setFlash('error', 'Không thể khôi phục bản ghi.');
+        if (!$this->modelProduct->isValidAdminTable($tab)) {
+            setFlash('error', 'Loại dữ liệu không hợp lệ.');
+            redirect('admin');
         }
-        redirect('admin&tab=' . $tab . '&trash=1');
+
+        $result = $this->modelProduct->restore($tab, $id);
+        setFlash($result['success'] ? 'success' : 'error', $result['message']);
+        redirect('admin&tab=' . $tab . ($result['success'] ? '' : '&trash=1'));
     }
 }

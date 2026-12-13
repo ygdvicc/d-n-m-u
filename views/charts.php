@@ -91,9 +91,10 @@
               <td class="py-3.5 px-4 text-right">
                 <form action="index.php?act=vote" method="post" class="inline">
                   <input type="hidden" name="song_id" value="<?= (int)$item['id'] ?>">
-                  <input type="hidden" name="redirect" value="charts&period=<?= e($period) ?>">
-                  <button type="submit" class="px-3 py-1.5 rounded-lg text-xs font-semibold border border-light-primary text-light-primary hover:bg-light-primary hover:text-white transition">
-                    Bình chọn
+                  <input type="hidden" name="redirect" value="charts&amp;period=<?= e($period) ?>&amp;genre_id=<?= (int)$genreId ?>&amp;q=<?= urlencode($keyword) ?>&amp;page=<?= (int)$page ?>">
+                  <?php $hasVoted = isset($votedSongIds[(int)$item['id']]); ?>
+                  <button type="submit" class="px-3 py-1.5 rounded-lg text-xs font-semibold transition <?= $hasVoted ? 'bg-light-secondary text-white' : 'border border-light-primary text-light-primary hover:bg-light-primary hover:text-white' ?>">
+                    <?= $hasVoted ? 'Đã bình chọn (Bấm để hủy)' : 'Bình chọn' ?>
                   </button>
                 </form>
               </td>
@@ -103,6 +104,32 @@
       </table>
     </div>
   </div>
+
+  <?php if ($totalPages > 1): ?>
+    <nav class="flex flex-wrap items-center justify-center gap-2" aria-label="Phân trang bảng xếp hạng">
+      <?php
+      $pageStart = max(1, $page - 2);
+      $pageEnd = min($totalPages, $page + 2);
+      $pageQuery = ['act' => 'charts', 'period' => $period, 'genre_id' => $genreId, 'q' => $keyword];
+      ?>
+      <?php if ($page > 1): ?>
+        <a href="index.php?<?= e(http_build_query($pageQuery + ['page' => $page - 1])) ?>"
+           class="px-3 py-2 rounded-lg border border-light-outline-variant text-sm hover:bg-light-surface-container">Trước</a>
+      <?php endif; ?>
+      <?php for ($pageNumber = $pageStart; $pageNumber <= $pageEnd; $pageNumber++): ?>
+        <a href="index.php?<?= e(http_build_query($pageQuery + ['page' => $pageNumber])) ?>"
+           class="px-3 py-2 rounded-lg text-sm font-semibold <?= $pageNumber === $page ? 'bg-light-primary text-white' : 'border border-light-outline-variant hover:bg-light-surface-container' ?>"
+           <?= $pageNumber === $page ? 'aria-current="page"' : '' ?>>
+          <?= $pageNumber ?>
+        </a>
+      <?php endfor; ?>
+      <?php if ($page < $totalPages): ?>
+        <a href="index.php?<?= e(http_build_query($pageQuery + ['page' => $page + 1])) ?>"
+           class="px-3 py-2 rounded-lg border border-light-outline-variant text-sm hover:bg-light-surface-container">Tiếp</a>
+      <?php endif; ?>
+      <span class="ml-1 text-sm text-light-on-surface-variant">Trang <?= (int)$page ?>/<?= (int)$totalPages ?></span>
+    </nav>
+  <?php endif; ?>
 </section>
 
 <?php require __DIR__ . '/layout_footer.php'; ?>

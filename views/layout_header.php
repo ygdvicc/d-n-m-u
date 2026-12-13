@@ -34,10 +34,10 @@ $activeNav = $activeNav ?? '';
             'light-outline-variant': '#C4C9B7',
           },
           fontFamily: {
-            'display': ['"Playfair Display"', 'serif'],
-            'headline': ['"Playfair Display"', 'serif'],
-            'body': ['"Raleway"', 'sans-serif'],
-            'mono': ['"Red Hat Mono"', 'monospace'],
+            'display': ['"Roboto"', 'sans-serif'],
+            'headline': ['"Roboto"', 'sans-serif'],
+            'body': ['"Roboto"', 'sans-serif'],
+            'mono': ['"Roboto"', 'sans-serif'],
           }
         }
       }
@@ -45,11 +45,11 @@ $activeNav = $activeNav ?? '';
   </script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700&family=Raleway:wght@400;500;600;700&family=Red+Hat+Mono:wght@500;600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght@400&display=swap" rel="stylesheet">
   <style>
-    body { font-family: 'Raleway', sans-serif; background-color: #FAFAF5; color: #1A1C19; }
-    .font-mono-num { font-family: 'Red Hat Mono', monospace; font-variant-numeric: tabular-nums; }
+    body { font-family: 'Roboto', sans-serif; background-color: #FAFAF5; color: #1A1C19; }
+    .font-mono-num { font-family: 'Roboto', sans-serif; font-variant-numeric: tabular-nums; }
   </style>
 </head>
 <body class="min-h-screen flex flex-col bg-light-background text-light-on-surface">

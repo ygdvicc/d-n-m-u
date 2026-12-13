@@ -19,13 +19,16 @@ Class - object - Hàm - Mảng
 
 
 Mô hình MVC 
+
+
+
 - Model: Dùng để tương tác với cơ sở dữ liệu
 - View: Hiển trị, nhận yêu cầu người dùng
 - Controller: Dùng để thực thi các đoạn mã xử lý logic
 
 
 - Cấu hình DB trong file commons/env.php
-
+php -S localhost:8000
 ### Tài khoản mẫu (Database `duanmau` - bảng `users`)
 - **Admin:** `admin@songam.vn` / `Admin@123` (role: `admin`)
 - **Khách hàng:** `user@songam.vn` / `User@123` (role: `user`)
